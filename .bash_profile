@@ -351,30 +351,39 @@ if [ "$IS_WSL" = true ]; then
     }
 fi
 
-# Configure SSH agent
-SSH_ENV="$HOME/.ssh/agent-environment"
+# Configure SSH agent: prefer one the session already provides (e.g. the
+# systemd user socket), fall back to the saved one, then start our own
+function setup_ssh_agent {
+    local ssh_env="$HOME/.ssh/agent-environment"
 
-function start_ssh_agent {
-    echo "ℹ️ Starting new SSH agent..."
-    (
-        umask 077
-        ssh-agent >"$SSH_ENV"
-    )
-    chmod 600 "$SSH_ENV"
-    # shellcheck disable=SC1090
-    source "$SSH_ENV" >/dev/null
-    ssh-add
+    # ssh-add -l exits 2 only when no agent answers
+    function _ssh_agent_reachable {
+        ssh-add -l >/dev/null 2>&1
+        [ $? -ne 2 ]
+    }
+
+    if ! _ssh_agent_reachable; then
+        # shellcheck disable=SC1090
+        [ -f "$ssh_env" ] && source "$ssh_env" >/dev/null
+
+        if ! _ssh_agent_reachable; then
+            (
+                umask 077
+                ssh-agent >"$ssh_env"
+            ) 2>/dev/null
+            # shellcheck disable=SC1090
+            source "$ssh_env" >/dev/null
+        fi
+    fi
+
+    # Load the default keys once per agent
+    ssh-add -l >/dev/null 2>&1 || ssh-add -q
+
+    unset -f _ssh_agent_reachable
 }
 
-# Source SSH settings, if applicable
-if [ -f "$SSH_ENV" ]; then
-    # shellcheck disable=SC1090
-    source "$SSH_ENV" >/dev/null
-    # Check if the agent is still running
-    if ! ps -p "$SSH_AGENT_PID" >/dev/null 2>&1; then
-        start_ssh_agent
-    fi
-else
-    start_ssh_agent
-fi
+setup_ssh_agent
+unset -f setup_ssh_agent
+
+. "$HOME/.cargo/env"
 
